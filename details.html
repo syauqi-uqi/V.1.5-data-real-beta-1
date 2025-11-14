@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Detail Kecamatan</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="assets/vendor/datatables/datatables.bootstrap5.min.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <style>
+    body { padding: 18px; background:#f8f9fa; }
+    .top-card { margin-bottom:12px; }
+    #map-detail { height: 260px; border-radius:6px; }
+    .dataset-section { margin-bottom: 12px; background:#fff; padding:12px; border-radius:6px; box-shadow:0 1px 2px rgba(0,0,0,0.04); }
+    .chart-grid { display:flex; flex-wrap:wrap; gap:12px; }
+    .chart-item { flex:1 1 calc(50% - 12px); background:#fff; padding:12px; border-radius:6px; box-shadow:0 1px 2px rgba(0,0,0,0.04); }
+    @media (max-width: 992px) { .chart-item { flex:1 1 100%; } }
+    .small-muted { color:#6c757d; }
+    .brand-logo-small { height:28px; object-fit:contain; margin-right:8px; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="row top-card">
+      <div class="col-lg-7">
+        <div class="card p-2">
+          <div id="map-detail"></div>
+        </div>
+      </div>
+      <div class="col-lg-5">
+        <div class="card p-2">
+          <div class="d-flex justify-content-between align-items-center mb-2">
+            <div>
+              <h4 id="page-title" class="mb-0">Kecamatan</h4>
+              <div id="luas-display" class="small-muted small"></div>
+            </div>
+            <div style="min-width:180px;">
+              <input id="filter-box" class="form-control form-control-sm" placeholder="Filter tabel / charts..." />
+            </div>
+          </div>
+          <p id="summary" class="small-muted mb-0">Memuat data...</p>
+        </div>
+      </div>
+    </div>
+
+    <ul class="nav nav-tabs" id="detailTabs" role="tablist">
+      <li class="nav-item" role="presentation">
+        <button class="nav-link active" id="tab-data-umum" data-bs-toggle="tab" data-bs-target="#data-umum" type="button" role="tab">Data Umum</button>
+      </li>
+      <li class="nav-item" role="presentation">
+        <button class="nav-link" id="tab-agregat" data-bs-toggle="tab" data-bs-target="#agregat" type="button" role="tab">Agregat Penduduk</button>
+      </li>
+      <li class="nav-item" role="presentation">
+        <button class="nav-link" id="tab-grafik" data-bs-toggle="tab" data-bs-target="#grafik" type="button" role="tab">Grafik</button>
+      </li>
+    </ul>
+    <div class="tab-content mt-2">
+      <div class="tab-pane fade show active" id="data-umum" role="tabpanel">
+        <div id="datasets"></div>
+      </div>
+      <div class="tab-pane fade" id="agregat" role="tabpanel">
+        <div id="aggregates" class="row g-2 p-2"></div>
+      </div>
+      <div class="tab-pane fade" id="grafik" role="tabpanel">
+        <div id="charts" class="chart-grid p-2"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+  <script src="assets/vendor/datatables/datatables.min.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://code.highcharts.com/highcharts.js"></script>
+  <script src="https://code.highcharts.com/modules/exporting.js"></script>
+  <script src="https://code.highcharts.com/modules/offline-exporting.js"></script>
+  <script src="https://code.highcharts.com/modules/full-screen.js"></script>
+  <script>
+    // Lightweight, lazy-loading detail page
+    var DATASETS = [
+      { file: 'data/Agama_L_2025.geojson', title: 'Agama (Laki-laki)', chartType: 'pie' },
+      { file: 'data/Agama_P_2025.geojson', title: 'Agama (Perempuan)', chartType: 'pie' },
+      { file: 'data/Goldar_L_2025.geojson', title: 'Golongan Darah (Laki-laki)', chartType: 'pie' },
+      { file: 'data/Goldar_P_2025.geojson', title: 'Golongan Darah (Perempuan)', chartType: 'pie' },
+      { file: 'data/JenisKelamin_2025.geojson', title: 'Jenis Kelamin', chartType: 'dynamic' },
+      { file: 'data/KepadatanPenduduk_2025.geojson', title: 'Kepadatan Penduduk', chartType: 'bar' },
+      { file: 'data/KepalaKeluarga_2025.geojson', title: 'Kepala Keluarga', chartType: 'dynamic' },
+      { file: 'data/Pekerjaan_L_2025.geojson', title: 'Pekerjaan (Laki-laki)', chartType: 'pie' },
+      { file: 'data/Pekerjaan_P_2025.geojson', title: 'Pekerjaan (Perempuan)', chartType: 'pie' },
+      { file: 'data/Pendidikan_L_2025.geojson', title: 'Pendidikan (Laki-laki)', chartType: 'pie' },
+      { file: 'data/Pendidikan_P_2025.geojson', title: 'Pendidikan (Perempuan)', chartType: 'pie' }
+    ];
+
+    var wadName = null;
+    var datasetsCache = {}; // key: file -> { features, json }
+    var tablesLoaded = false;
+    var chartsLoaded = false;
+
+    function q(s){ return document.querySelector(s); }
+    function createEl(html){ var d=document.createElement('div'); d.innerHTML=html; return d.firstChild; }
+
+    function getQueryParam(name){ var params = new URLSearchParams(window.location.search); return params.get(name); }
+
+    function normalizeKey(props){ if(!props) return ''; return (props.WADMKC || props.NAMOBJ || props.WADMKD || props.Kantor_Kec || '').toString(); }
+
+    // show minimal table html
+    function createTableHtml(id, columns, rows){
+      var html = '<div class="dataset-section">';
+      html += '<div class="d-flex justify-content-between align-items-center mb-2"><div><strong>' + id.title + '</strong></div><div class="small text-muted">' + rows.length + ' record(s)</div></div>';
+      if(rows.length===0){ html += '<div class="no-data">Tidak ada data untuk wilayah ini.</div></div>'; return html; }
+      html += '<div class="table-responsive"><table class="table table-sm table-striped table-hover" id="' + id.domId + '"><thead class="table-light"><tr>';
+      columns.forEach(function(col){ html += '<th>' + col + '</th>'; });
+      html += '</tr></thead><tbody>';
+      rows.forEach(function(r){ html += '<tr>'; columns.forEach(function(c){ var v = r[c]; if (v===null||v===undefined) v=''; html += '<td>' + (Array.isArray(v)? v.join(', '): String(v)) + '</td>'; }); html += '</tr>'; });
+      html += '</tbody></table></div></div>';
+      return html;
+    }
+
+    function initDataTableIfReady(domId){
+      var init = function(){
+        try{
+          if ($.fn.DataTable) {
+            $('#' + domId).DataTable({ paging:true, pageLength:10, lengthChange:true, searching:true, responsive:true, language:{ search:'Cari:' } });
+          } else if (window._datatables_loader && window._datatables_loader.ready) {
+            window._datatables_loader.ready(function(err){ if (!err) try{ $('#' + domId).DataTable({ paging:true, pageLength:10, lengthChange:true, searching:true, responsive:true }); }catch(e){} });
+          }
+        }catch(e){ console.warn('DataTable init failed', e); }
+      };
+      init();
+    }
+
+    // sequentially load datasets to avoid heavy parallel load
+    function loadDataTables(){
+      if (tablesLoaded) return Promise.resolve();
+      tablesLoaded = true;
+      var chain = Promise.resolve();
+      DATASETS.forEach(function(ds, idx){
+        chain = chain.then(function(){
+          return fetch(ds.file).then(function(resp){ if (!resp.ok) throw new Error('HTTP '+resp.status); return resp.json(); }).then(function(json){
+            var features = (json.features || []).filter(function(f){ return normalizeKey(f.properties) === wadName; });
+            datasetsCache[ds.file] = { features: features, json: json };
+            var colsSet = {};
+            features.forEach(function(f){ if (f && f.properties) Object.keys(f.properties).forEach(function(k){ colsSet[k]=true; }); });
+            var columns = Object.keys(colsSet);
+            if (columns.length===0 && features.length>0) columns = Object.keys(features[0].properties || {});
+            var domId = 'table-' + idx + '-' + ds.title.replace(/[^a-z0-9]/gi,'_');
+            ds.domId = domId;
+            var html = createTableHtml({ title: ds.title, domId: domId }, columns, features.map(function(f){ return f.properties || {}; }));
+            document.getElementById('datasets').insertAdjacentHTML('beforeend', html);
+            if (features.length>0) initDataTableIfReady(domId);
+          }).catch(function(err){
+            console.warn('Failed to load', ds.file, err);
+            document.getElementById('datasets').insertAdjacentHTML('beforeend','<div class="dataset-section"><strong>'+ds.title+'</strong><div class="no-data">Gagal memuat file.</div></div>');
+          });
+        });
+      });
+      return chain;
+    }
+
+    // Aggregate simple cards (example: total population if numeric fields present)
+    function buildAggregates(){
+      var container = document.getElementById('aggregates'); container.innerHTML='';
+      var kp = datasetsCache['data/KepadatanPenduduk_2025.geojson'];
+      if (kp && kp.features && kp.features.length>0){
+        var props = kp.features[0].properties || {};
+        var popFields = ['JML_PEND','JUMLAH','jumlah','POP_TOTAL','POPULASI'];
+        var popKey = null;
+        Object.keys(props).forEach(function(k){ if (!popKey && popFields.indexOf(k)>=0) popKey = k; });
+        var popVal = popKey? props[popKey] : null;
+        var luas = props.Luas_km2 || props.LUAS_KM2 || props.Luas_km || props.LUAS || props.luas_km2 || null;
+        var html = '<div class="col-md-6"><div class="p-3 bg-white rounded">';
+        html += '<h5 class="mb-1">Ringkasan</h5>';
+        if (popVal) html += '<div><strong>Jumlah Penduduk:</strong> '+ popVal +'</div>';
+        if (luas) html += '<div><strong>Luas (km²):</strong> '+ luas +'</div>';
+        html += '</div></div>';
+        container.insertAdjacentHTML('beforeend', html);
+      } else {
+        container.insertAdjacentHTML('beforeend','<div class="col-12"><div class="p-3 bg-white rounded">Tidak ada agregat tersedia.</div></div>');
+      }
+    }
+
+    // Charts: uses cached dataset entries if available, otherwise fetches minimal
+    function loadCharts(){
+      if (chartsLoaded) return Promise.resolve();
+      chartsLoaded = true;
+      var chain = Promise.resolve();
+      DATASETS.forEach(function(ds, idx){
+        chain = chain.then(function(){
+          if (datasetsCache[ds.file]) return Promise.resolve(datasetsCache[ds.file]);
+          return fetch(ds.file).then(function(resp){ if (!resp.ok) throw new Error('HTTP '+resp.status); return resp.json(); }).then(function(json){
+            var features = (json.features || []).filter(function(f){ return normalizeKey(f.properties) === wadName; });
+            datasetsCache[ds.file] = { features: features, json: json };
+            return datasetsCache[ds.file];
+          });
+        }).then(function(data){
+          var features = (data && data.features) || [];
+          var chartId = 'chart-' + idx + '-' + ds.title.replace(/[^a-z0-9]/gi,'_');
+          var container = document.getElementById('charts');
+          var card = document.createElement('div'); card.className='chart-item'; card.id='card-'+chartId;
+          card.innerHTML = '<div class="d-flex justify-content-between align-items-center mb-2"><strong>'+ds.title+'</strong></div><div id="'+chartId+'" style="min-height:160px"></div>';
+          container.appendChild(card);
+          if (features.length===0) { document.getElementById(chartId).innerHTML = '<div class="small-muted">Tidak ada data.</div>'; return; }
+          var props = features[0].properties || {};
+          var numeric = [];
+          Object.keys(props).forEach(function(k){ var v = props[k]; if (v!==null && v!==undefined && !isNaN(Number(v)) && k.toLowerCase().indexOf('wadm')===-1) numeric.push({ key:k, value: Number(v) }); });
+          if (ds.file.indexOf('JenisKelamin')!==-1 || ds.file.indexOf('KepalaKeluarga')!==-1){
+            var maleKey = findKeyCaseInsensitive(props, ['male','laki','lakilaki','POP_MALE','JML_LK']);
+            var femaleKey = findKeyCaseInsensitive(props, ['female','perempuan','POP_FEMALE','JML_PR']);
+            if (maleKey || femaleKey){ var m = maleKey? Number(props[maleKey])||0:0; var f = femaleKey? Number(props[femaleKey])||0:0; Highcharts.chart(chartId, { chart:{ type:'column' }, title:{ text:null }, credits:{ enabled:false }, exporting:{ enabled:true }, tooltip:{ pointFormat:'<b>{point.y}</b> ({point.percentage:.1f}%)' }, series:[{ name: ds.title, data:[{ name:'Laki-laki', y:m }, { name:'Perempuan', y:f }] }], plotOptions:{ column:{ dataLabels:{ enabled:true } } } }); return; }
+          }
+          var chartData = numeric.map(function(n){ return { name: n.key, y: n.value }; });
+          if (chartData.length===0){ document.getElementById(chartId).innerHTML = '<div class="small-muted">Tidak ada angka untuk divisualisasikan.</div>'; return; }
+          Highcharts.chart(chartId, { chart:{ type: ds.chartType==='pie' ? 'pie' : 'column' }, title:{ text:null }, credits:{ enabled:false }, exporting:{ enabled:true }, tooltip:{ pointFormat:'<b>{point.y}</b> ({point.percentage:.1f}%)' }, series:[{ name: ds.title, colorByPoint:true, data: chartData }], plotOptions:{ pie:{ allowPointSelect:true, cursor:'pointer', dataLabels:{ enabled:true, format:'{point.name}: {point.y} ({point.percentage:.1f}%)' } }, column:{ dataLabels:{ enabled:true } } } });
+        }).catch(function(err){ console.warn('chart load failed', ds.file, err); var container = document.getElementById('charts'); var el = document.createElement('div'); el.className='chart-item'; el.innerHTML = '<div><strong>'+ds.title+'</strong><div class="small-muted">Gagal memuat data.</div></div>'; container.appendChild(el); });
+      });
+      return chain;
+    }
+
+    function findKeyCaseInsensitive(obj, candidates){ if(!obj) return null; var keys = Object.keys(obj); for(var i=0;i<candidates.length;i++){ for(var j=0;j<keys.length;j++){ if(keys[j].toLowerCase() === candidates[i].toString().toLowerCase()) return keys[j]; } } return null; }
+
+    function loadKecamatanGeometry(){
+      return fetch('data/kecbgd.geojson').then(function(resp){ if(!resp.ok) throw new Error('no'); return resp.json(); }).then(function(json){ var target = (json.features||[]).filter(function(f){ var p=f.properties||{}; var key = (p.WADMKC||p.NAMOBJ||p.WADMKD||'').toString(); return key === wadName; }); if (target.length>0){ areaLayer.clearLayers(); areaLayer.addData(target[0]); try{ map.fitBounds(areaLayer.getBounds(), { padding:[20,20] }); }catch(e){} var luas = target[0].properties && (target[0].properties.Luas_km2 || target[0].properties.LUAS_KM2 || target[0].properties.Luas_km || target[0].properties.LUAS || target[0].properties.luas_km2); if (luas) document.getElementById('luas-display').textContent = 'Luas: ' + luas + ' km²'; } else { document.getElementById('luas-display').textContent = ''; } }).catch(function(){ document.getElementById('luas-display').textContent=''; });
+    }
+
+    var map = L.map('map-detail', { center:[-6.914744,107.60981], zoom:12 });
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution:'&copy; OpenStreetMap' }).addTo(map);
+    var areaLayer = L.geoJson(null, { style:{ color:'#ff6666', weight:2, fillColor:'#ffcccc', fillOpacity:0.4 } }).addTo(map);
+
+    (function(){
+      wadName = getQueryParam('wad') || getQueryParam('WADMKC') || '';
+      document.getElementById('page-title').textContent = wadName ? ('Kecamatan ' + wadName) : 'Kecamatan (tidak ditentukan)';
+      document.getElementById('summary').textContent = wadName ? 'Memuat data...' : 'Parameter wad tidak diberikan pada URL.';
+      if (!wadName) return;
+      loadKecamatanGeometry();
+      var tabEl = document.querySelectorAll('button[data-bs-toggle="tab"]');
+      tabEl.forEach(function(b){ b.addEventListener('shown.bs.tab', function(e){ var target = e.target.getAttribute('data-bs-target'); if (target === '#data-umum'){ loadDataTables().then(function(){ document.getElementById('summary').textContent = 'Data tabel siap.'; buildAggregates(); }); } else if (target === '#grafik'){ loadCharts().then(function(){ document.getElementById('summary').textContent = 'Grafik siap.'; }); } }); });
+      loadDataTables().then(function(){ document.getElementById('summary').textContent = 'Data tabel siap.'; buildAggregates(); });
+      document.getElementById('filter-box').addEventListener('input', function(){ var q = this.value.toLowerCase(); document.querySelectorAll('#datasets .dataset-section').forEach(function(s){ s.style.display = (s.textContent.toLowerCase().indexOf(q) !== -1) ? '' : 'none'; }); document.querySelectorAll('#charts .chart-item').forEach(function(c){ c.style.display = (c.textContent.toLowerCase().indexOf(q) !== -1) ? '' : 'none'; }); });
+    })();
+  </script>
+</body>
+</html>
